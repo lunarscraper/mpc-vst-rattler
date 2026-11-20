@@ -4,6 +4,12 @@
 
 **Status:** Phase 1 (Grundstimme) und Phase 2 (Charakter) laufen auf der Force. Phase 3 (Ausbau) umgesetzt. Dice-Update (Zufall, Mutation, Undo, neue Startseite, Step-Chance, Industrial-Werksklänge) umgesetzt, Test auf der Force steht aus. Grundlage: Handbuch `swarm_manual_online_v2.pdf`.
 
+## Force-Look (Version 1.1.0)
+
+Große Schrift und große Tasten, gut lesbar auf Armlänge, auf einer farbigen Seite mit eigenem Farbschema: Giftgrün - Verlauf, Lichtstrahlen, dunkle Felder hinter den Bedienelementen für Kontrast. LOAD, SAVE, RANDOM, MUTATE, UNDO und DICE SEQ sind große Tasten; Ein/Aus-Schalter sind zwei große Felder OFF | ON (auch die Gates auf STEPS), ATTACK und DECAY auf PERC sind Fader. Gleiche Tabs und Q-Links wie bisher, nur REV PRE VCA und MODE liegen nicht mehr auf den Q-Links (Schalter nur per Touch).
+
+Technik: `vst/force_look.py` läuft als `skin_post` von `gen_vst.py` und malt die Bilder des Generators neu (gleiche Dateinamen und Größen, TUI.json und Q-Links bleiben, wie der Generator sie baut). Bedienelemente haben einen transparenten Grund und liegen auf dem Seitenbild; die Zeilen `#@look`, `#@title`, `#@frame`, `#@text` in `layout.conf` sind Kommentare für den Generator und werden von `force_look.py` gezeichnet. Parameter, Presets und Projekte sind unverändert. Der Workflow nutzt open-mpc/mpc-vst-plugins (Stand 1af05b9, mit Installation nach "VST2 Plugins" ab MPC OS 3.10.1). Nach dem Installieren die Force einmal neu starten: MPC lädt einen geänderten Skin erst nach einem Neustart.
+
 ## Ziel
 
 Eine Stimme für Drones, Flächen und metallisch-perkussive Texturen, die auf der Force performant läuft und sich vollständig am Gerät bedienen lässt.
