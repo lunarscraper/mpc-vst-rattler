@@ -4,6 +4,16 @@
 
 **Status:** Phase 1 (Grundstimme) und Phase 2 (Charakter) laufen auf der Force. Phase 3 (Ausbau) umgesetzt. Dice-Update (Zufall, Mutation, Undo, neue Startseite, Step-Chance, Industrial-Werksklänge) umgesetzt, Test auf der Force steht aus. Grundlage: Handbuch `swarm_manual_online_v2.pdf`.
 
+## Sequencer am Transport (Version 1.3.0)
+
+Der interne Sequencer startet und stoppt jetzt mit dem Transport der Force – ohne gehaltene Taste.
+
+- **SEQ START** macht den Sequencer nur scharf. Bei ON läuft er, sobald an der Force **Play** gedrückt wird, und hört bei **Stop** auf (die letzte Note wird beendet).
+- Die Steps hängen fest an der Songposition: Step 1 liegt auf dem Songanfang, SEQ CLOCK bezieht sich auf das Projekttempo.
+- **Grundton:** die gehaltene Taste, sonst die zuletzt gespielte (am Anfang C3). Eine Taste bei laufendem Sequencer transponiert ab dem nächsten Step; Loslassen stoppt die Sequenz nicht.
+- Steht der Transport, spielen Tasten Rattler ganz normal – auch mit SEQ START = ON.
+- *Abweichung vom Original:* Dort startet der Sequencer über den Start-Schalter mit eigener Clock. Auf der Force folgt er bewusst dem Transport wie alle anderen Spuren.
+
 ## TO CLIP (Version 1.2.0)
 
 Neuer Tab **CLIP**: schreibt die acht Steps des Sequencers als Noten in den Clip, der auf der Force gewählt ist (Clip
@@ -220,8 +230,8 @@ Einige Regler liegen auf zwei Seiten, damit die Percussion mit ihrer Hüllkurve 
 
 - **Federhall:** der Hall des carp 2000 (zwei Federn), feste Länge 2,5 s (`REV_SECONDS` in `rattler_core.h`). `Rev Input` regelt den Pegel in die Feder, `Rev Level` den Hallanteil am Ausgang, `In` die Rückführung in den Mixer. Im Feedback-Weg sitzt ein Limiter. Mit `Rev Pre VCA` liegt der Hall vor dem VCA, die Hüllkurve schneidet dann die Fahne ab. Stehen `Rev Level` und `In` auf 0, rechnet der Hall nicht mit.
 - **Poly:** bis zu 8 Tasten, jede bekommt einen VCO. Bei der 9. Taste weicht die älteste. Eine losgelassene Taste klingt mit der Decay-Zeit aus, solange andere noch gehalten werden. Nach der letzten Taste klingt der Rest über die gemeinsame Hüllkurve aus. Ein neuer Akkord blendet den alten in etwa 16 ms aus. Spread ist ohne Funktion, Pegel je VCO über `POLY_NORM`.
-- **Sequencer:** läuft nur im Mono-Modus und nur, solange eine Taste gehalten wird. Die Taste gibt den Grundton vor, die Steps transponieren ihn um ± 24 Halbtöne. Ein Step mit Gate löst Hüllkurve und Percussion aus und hält das Gate einen halben Step lang. *Abweichung vom Original:* Dort läuft der Sequencer ohne Taste auf der Freq-Einstellung.
-- **Clock:** Läuft der Transport der Force, hängen die Steps fest an der Songposition (Step 1 liegt auf dem Songanfang, Prinzip der Acid-Clock nach den Fixes). Eine Taste mitten im Step spielt den laufenden Step sofort, der nächste kommt auf dem Raster. Steht der Transport, läuft der Sequencer im zuletzt gesehenen Tempo und beginnt mit der Taste bei Step 1. Teiler: 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32. Ein eigener Reset-Knopf entfällt dadurch.
+- **Sequencer:** läuft nur im Mono-Modus (ab 1.3.0 mit dem Transport der Force statt mit gehaltener Taste, siehe oben). Die Taste gibt den Grundton vor, die Steps transponieren ihn um ± 24 Halbtöne. Ein Step mit Gate löst Hüllkurve und Percussion aus und hält das Gate einen halben Step lang. *Abweichung vom Original:* Dort läuft der Sequencer ohne Taste auf der Freq-Einstellung.
+- **Clock:** Läuft der Transport der Force, hängen die Steps fest an der Songposition (Step 1 liegt auf dem Songanfang, Prinzip der Acid-Clock nach den Fixes). (Bis 1.2: Stand der Transport, lief der Sequencer mit gehaltener Taste im zuletzt gesehenen Tempo – ab 1.3.0 entfällt das.) Teiler: 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32. Ein eigener Reset-Knopf entfällt dadurch.
 - **LFO-Shape „Seq":** gibt die 8 Step-Tonhöhen als Werte im LFO-Tempo aus, unabhängig von der Sequencer-Clock.
 - **Spread ganz unten:** Die acht Oszillatoren behalten dort eine unregelmäßige Verstimmung von wenigen Cent. Die gleichmäßige Mini-Verstimmung aus Phase 1 ließ den Klang am Anschlag nur alle paar Sekunden kurz anschwellen. Oberhalb der untersten Reglerprozente ist der Klang unverändert.
 - **Skin:** drei neue Seiten im bisherigen Raster, sonst unverändert.

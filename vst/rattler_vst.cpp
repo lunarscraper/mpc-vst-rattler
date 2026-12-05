@@ -138,9 +138,9 @@ struct Plugin {
     float cc[8] = {0};              /* CC 1..7, 0..1: added to the knob they belong to (not saved) */
     /* the sequencer (see "sequencer" below) */
     bool poly = false, seq_on = false, was_playing = false;
-    int seq_pitch[8] = {0}, seq_i = 0, gate_off = 0;
+    int seq_pitch[8] = {0}, gate_off = 0;
     bool seq_gate[8] = {true, true, true, true, true, true, true, true};
-    double seq_beats = 0.25, tempo = 120, to_next = 0;
+    double seq_beats = 0.25, tempo = 120;
     long long seq_abs = -1;
     uint8_t held[32];               /* held keys, oldest first */
     int last_key = 60;              /* TO CLIP: the key the steps are relative to (the last one played, C3 at first) */
@@ -690,22 +690,21 @@ static void run_requests(Plugin *w) {
 }
 
 /* ---- sequencer -----------------------------------------------------------------
- * 8 steps, each a pitch (semitones relative to the key held) and a gate; a step with its gate
- * on fires the envelope and the percussion and holds the gate for half a step. It runs while a
- * key is held, in mono mode. With the host's transport running, step N simply IS position
- * N * step length of the song (absolute index, as in mpc-vst-acid's clock): the pattern stays
- * locked to the bar whatever the host does between callbacks, and step 1 falls on the start of
- * the song. With the transport stopped it runs at the last tempo seen, from step 1 with the key.
+ * 8 steps, each a pitch (semitones relative to the root) and a gate; a step with its gate on
+ * fires the envelope and the percussion and holds the gate for half a step. 1.3.0: the Force's
+ * transport starts and stops it (SEQ START only arms it, mono mode) - no key needed. Step N IS
+ * position N * step length of the song (absolute index, as in mpc-vst-acid's clock): the pattern
+ * stays locked to the bar, step 1 falls on the start of the song. Root = the key held, else the
+ * last key played (C3 at first). With the transport stopped, keys play Rattler as usual.
  * ---------------------------------------------------------------------------- */
 static double step_samples(Plugin *w) { return std::max(16.0, w->seq_beats * 60.0 / w->tempo * w->sr); }
-/* SEQ CHANCE: a step with its gate on fires with this probability (100 % = as the original);
- * the step a key press starts always sounds, so a key never stays silent */
-static void fire_step(Plugin *w, long long idx, bool by_key = false) {
-    if (!w->nheld) return;
+/* SEQ CHANCE: a step with its gate on fires with this probability (100 % = as the original) */
+static void fire_step(Plugin *w, long long idx) {
     const int st = (int)(((idx % 8) + 8) % 8);
     if (!w->seq_gate[st]) return;
-    if (!by_key && w->seq_chance < 0.999f && urnd(w) >= w->seq_chance) return;
-    w->engine.note_on(clampi(w->held[w->nheld - 1] + w->seq_pitch[st], 0, 127), true);
+    if (w->seq_chance < 0.999f && urnd(w) >= w->seq_chance) return;
+    const int root = w->nheld ? w->held[w->nheld - 1] : w->last_key;
+    w->engine.note_on(clampi(root + w->seq_pitch[st], 0, 127), true);
     w->gate_off = std::max(1, (int)(0.5 * step_samples(w)));
 }
 
@@ -747,22 +746,19 @@ static void midi(Plugin *w, const uint8_t *d) {
         int k = 0;
         for (int i = 0; i < w->nheld; i++) if (w->held[i] != n) w->held[k++] = w->held[i];
         if (k == 32) { std::memmove(w->held, w->held + 1, 31); k = 31; }
-        const bool first = k == 0;
         w->held[k++] = (uint8_t)n;
         w->nheld = k;
-        if (!w->seq_on) w->engine.note_on(n, true);     /* every key is a gate, as on the original */
-        else if (first) {                               /* the step in progress sounds at once; later keys only transpose */
-            if (!w->was_playing) { w->seq_i = 0; w->to_next = step_samples(w); }
-            fire_step(w, w->was_playing ? w->seq_abs : 0, true);
-        }
+        if (!(w->seq_on && w->was_playing)) w->engine.note_on(n, true);   /* every key is a gate, as on the original */
+        /* sequencer running: the key only moves the root, from the next step on */
     } else if (st == 0x80 || st == 0x90) {
         if (w->poly) { w->engine.poly_off(n); return; }
         int k = 0;
         for (int i = 0; i < w->nheld; i++) if (w->held[i] != n) w->held[k++] = w->held[i];
         if (k == w->nheld) return;
         w->nheld = k;
+        if (w->seq_on && w->was_playing) return;        /* the sequencer owns the gate */
         if (!k) { w->gate_off = 0; w->engine.note_off(); }
-        else if (!w->seq_on) w->engine.note_on(w->held[k - 1], false);   /* back to the key still held, no new attack */
+        else w->engine.note_on(w->held[k - 1], false);   /* back to the key still held, no new attack */
     } else if (st == 0xe0) {
         w->engine.set_bend(((((int)d[2] & 0x7f) << 7 | (d[1] & 0x7f)) - 8192) * (2.0f / 8192.0f));
     } else if (st == 0xb0 && n >= 1 && n <= 7) {
@@ -793,14 +789,14 @@ static void processReplacing(AEffect *e, float **in, float **out, int32_t n) {
     const bool playing = ti && (ti->flags & kVstTransportPlaying) && (ti->flags & kVstPpqPosValid);
     const double sps = step_samples(w);
     const double step_pos = playing ? ti->ppqPos / w->seq_beats : 0;
-    if (playing != w->was_playing) { w->was_playing = playing; w->seq_abs = -1000000; w->to_next = sps; w->seq_i = 0; }
+    if (playing != w->was_playing) {   /* Play / Stop: the sequencer takes the voice over or lets it go */
+        w->was_playing = playing; w->seq_abs = -1000000;
+        if (w->seq_on) { w->gate_off = 0; w->engine.note_off(); }
+    }
     /* frame of the next step boundary at or after pos, n if none in this block */
     auto next_step = [&](int pos) -> int {
-        if (!w->seq_on) return n;
-        double f;
-        if (playing) f = std::ceil(((double)(w->seq_abs + 1) - step_pos) * sps - 1e-6);
-        else if (w->nheld) f = pos + std::ceil(w->to_next);
-        else return n;
+        if (!w->seq_on || !playing) return n;
+        const double f = std::ceil(((double)(w->seq_abs + 1) - step_pos) * sps - 1e-6);
         return f >= n ? n : f < pos ? pos : (int)f;
     };
     if (w->seq_on && playing) {   /* the step this block starts in (transport start, a jump, or a boundary at frame 0) */
@@ -811,10 +807,7 @@ static void processReplacing(AEffect *e, float **in, float **out, int32_t n) {
     int pos = 0, k = 0;
     for (;;) {
         /* at pos: gate off, then step boundaries, then MIDI (a key played exactly on the grid meets the new step) */
-        if (w->seq_on && next_step(pos) == pos && pos < n) {
-            if (playing) { w->seq_abs++; fire_step(w, w->seq_abs); }
-            else { w->seq_i++; w->to_next += sps; fire_step(w, w->seq_i); }
-        }
+        if (w->seq_on && playing && next_step(pos) == pos && pos < n) { w->seq_abs++; fire_step(w, w->seq_abs); }
         while (k < w->nev && w->ev[k].frame <= pos) midi(w, w->ev[k++].d);
         if (pos >= n) break;
         int f = n;
@@ -823,7 +816,6 @@ static void processReplacing(AEffect *e, float **in, float **out, int32_t n) {
         if (w->gate_off > 0) f = std::min(f, pos + w->gate_off);
         w->engine.render(L + pos, R + pos, f - pos);
         if (w->gate_off > 0) { w->gate_off -= f - pos; if (w->gate_off <= 0) { w->gate_off = 0; w->engine.note_off(); } }
-        if (!playing && w->seq_on && w->nheld) w->to_next -= f - pos;
         pos = f;
     }
     while (k < w->nev) midi(w, w->ev[k++].d);

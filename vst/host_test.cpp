@@ -362,29 +362,33 @@ int main(int argc, char **argv) {
         auto onsets = [](const Buf &a) { std::vector<int> v; int quiet = 1000; for (int i = 0; i < (int)a.size(); i++) { if (std::fabs(a[i]) > 0.02) { if (quiet > 800) v.push_back(i); quiet = 0; } else quiet++; } return v; };
         plain(e, 0); set(e, "Env Mode", 1); set(e, "Decay", 15); set(e, "Seq Start", 1);
         set(e, "Step 2", 12); set(e, "Step 3", 7); set(e, "Gate 4", 0);
-        /* own clock (no transport): starts with the key at step 1 */
+        /* 1.3.0: transport stopped - SEQ START on, but a key plays Rattler as usual (one onset, A4) */
         on(e, 69); Buf a = run(e, 1.1); off(e, 69); Buf q = run(e, 1.0);
         std::vector<int> o = onsets(a);
-        std::printf("  seq, own clock: %d onsets at", (int)o.size()); for (int x : o) std::printf(" %d", x); std::printf("\n");
-        CHECK(o.size() == 8 && o[0] < 40 && std::abs(o[1] - 5513) < 40 && std::abs(o[3] - 4 * 5513) < 60, "sequencer steps wrong (step 4 is a rest)");
-        CHECK(std::fabs(cents(freq(Buf(a.begin() + 5600, a.begin() + 7600), 880), 880)) < 15, "step 2 is not an octave up");
-        CHECK(onsets(q).empty(), "sequencer runs on without a key");
-        /* host clock: song at beat 0.1 (inside step 1): the key sounds at once, step 2 comes on the grid */
+        CHECK(o.size() == 1 && o[0] < 40, "stopped transport: the key should play once, got %d onsets", (int)o.size());
+        CHECK(std::fabs(cents(freq(Buf(a.begin() + 200, a.begin() + 2200), 440), 440)) < 15, "stopped transport: key not at A4");
+        CHECK(onsets(q).empty(), "sequencer runs with the transport stopped");
+        /* Play, no key: runs on the song position from the last key (A4); song at beat 0.1, step 2 on the grid */
         g_time = g_play = true; g_ppq = 0.1; g_tempo = 120;
-        on(e, 69); Buf b = run(e, 1.0); off(e, 69); run(e, 0.5);
+        Buf b = run(e, 1.0);
         o = onsets(b);
-        std::printf("  seq, host clock: %d onsets at", (int)o.size()); for (int x : o) std::printf(" %d", x); std::printf("\n");
-        CHECK(o.size() >= 6 && o[0] < 40 && std::abs(o[1] - 3308) < 40 && std::abs(o[2] - (3308 + 5513)) < 40, "sequencer is not locked to the song position");
-        CHECK(std::fabs(cents(freq(Buf(b.begin() + 3400, b.begin() + 5400), 880), 880)) < 15, "host clock: step 2 is not an octave up");
-        /* a key exactly on the grid plays that step once; 1/8 halves the rate; tempo follows the host */
+        std::printf("  seq, transport: %d onsets at", (int)o.size()); for (int x : o) std::printf(" %d", x); std::printf("\n");
+        CHECK(o.size() >= 6 && o[0] < 40 && std::abs(o[1] - 3308) < 40 && std::abs(o[2] - (3308 + 5513)) < 40, "sequencer does not run with the transport / not locked to the song position");
+        CHECK(std::fabs(cents(freq(Buf(b.begin() + 3400, b.begin() + 5400), 880), 880)) < 15, "transport: step 2 is not an octave up");
+        /* a held key moves the root (A3 -> step 2 = A4) and its release does not stop the sequence */
+        g_ppq = 0.0;
+        on(e, 57); Buf c0 = run(e, 1.0); off(e, 57); Buf c1 = run(e, 1.0);
+        CHECK(std::fabs(cents(freq(Buf(c0.begin() + 5600, c0.begin() + 7600), 440), 440)) < 15, "held key does not transpose the steps");
+        CHECK(onsets(c1).size() >= 6, "releasing the key stops the sequence");
+        /* 1/8 halves the rate; tempo follows the host */
         g_ppq = 2.0; set(e, "Seq Clock", 1); g_tempo = 150;
-        on(e, 69); Buf c = run(e, 1.0); off(e, 69); run(e, 0.5);
+        Buf c = run(e, 1.0);
         o = onsets(c);
         CHECK(o.size() >= 4 && o[0] < 40 && std::abs(o[1] - 8820) < 40, "1/8 at 150 BPM: %d onsets, second at %d", (int)o.size(), o.size() > 1 ? o[1] : -1);
-        /* the transport stops: the key keeps the sequence going on its own clock */
+        /* Stop: silence (gate closed), nothing more fires */
         g_play = false;
-        on(e, 69); Buf d = run(e, 1.0); off(e, 69); run(e, 0.5);
-        CHECK(onsets(d).size() >= 4, "sequencer stops with the transport");
+        Buf d = run(e, 1.0);
+        CHECK(onsets(d).empty() && peak(Buf(d.begin() + 22050, d.end())) < 1e-3, "sequencer keeps running after Stop");
         g_time = false; set(e, "Seq Start", 0);
         double cf = cents(freq(note(e, 69, 1.0), 440), 440);
         CHECK(std::fabs(cf) < 6, "sequencer off: %.1f cents", cf);
@@ -588,17 +592,18 @@ int main(int argc, char **argv) {
             CHECK(snap(e) == b, "CC 22 does not undo");
             send(e, 0xb0, 20, 0); tick();
         }
-        /* SEQ CHANCE: 0 % plays only the step the key starts, 100 % every gate */
+        /* SEQ CHANCE (transport running): 0 % silences every step, 100 % plays every gate */
         {
             plain(e, 0); set(e, "Env Mode", 1); set(e, "Decay", 20); set(e, "Seq Start", 1); set(e, "Seq Clock", 3);
             double r100 = 0, r0 = 0;
+            g_time = g_play = true; g_ppq = 0; g_tempo = 120;
             for (double c : {100.0, 0.0}) {
                 set(e, "Seq Chance", c);
-                on(e, 60); Buf s = run(e, 2.0); off(e, 60); run(e, 1.0);
-                (c > 50 ? r100 : r0) = rms(s, 1.0, 2.0);
-                CHECK(rms(s, 0, 0.1) > 1e-3, "CHANCE %.0f: the key itself is silent", c);
+                Buf s = run(e, 2.0);
+                (c > 50 ? r100 : r0) = rms(s, 0.5, 2.0);
             }
-            std::printf("  chance: 100 %% %.4f, 0 %% %.6f rms after 1 s\n", r100, r0);
+            g_time = g_play = false; run(e, 0.5);
+            std::printf("  chance: 100 %% %.4f, 0 %% %.6f rms\n", r100, r0);
             CHECK(r100 > 3e-3 && r0 < r100 * 0.01, "SEQ CHANCE does not thin the steps");
             set(e, "Seq Chance", 100); set(e, "Seq Start", 0);
         }
