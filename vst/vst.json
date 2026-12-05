@@ -2,7 +2,7 @@
   "name": "Rattler",
   "vendor": "lunarscraper",
   "uid": "Rttl",
-  "version": 1100,
+  "version": 1200,
   "so": "rattler.so",
   "module": "module.json",
   "layout": "layout.conf",

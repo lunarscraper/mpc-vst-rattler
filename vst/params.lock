@@ -59,3 +59,6 @@ lock_env
 lock_seq
 seq_chance
 seq_density
+to_clip
+clip_bars
+clip_status

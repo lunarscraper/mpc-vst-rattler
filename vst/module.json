@@ -61,6 +61,9 @@
     {"key": "lock_env", "name": "Lock Env", "options": ["OFF", "ON"]},
     {"key": "lock_seq", "name": "Lock Seq", "options": ["OFF", "ON"]},
     {"key": "seq_chance", "name": "Seq Chance", "min": 0, "max": 100},
-    {"key": "seq_density", "name": "Seq Density", "min": 0, "max": 100}
+    {"key": "seq_density", "name": "Seq Density", "min": 0, "max": 100},
+    {"key": "to_clip", "name": "To Clip", "access": "write"},
+    {"key": "clip_bars", "name": "Clip Len", "options": ["1 BAR", "2 BARS", "4 BARS", "8 BARS"]},
+    {"key": "clip_status", "name": "Clip", "min": 0, "max": 1}
   ]
 }

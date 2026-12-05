@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include <dlfcn.h>
+#include "fake_bridge.h"   /* TO CLIP against a fake mpc-clip-bridge */
 
 struct AEffect;
 typedef intptr_t (*audioMasterCallback)(AEffect *, int32_t, int32_t, intptr_t, void *, float);
@@ -152,6 +153,7 @@ static void plain(AEffect *e, int model) {
 static Buf note(AEffect *e, int n, double sec) { on(e, n); Buf a = run(e, sec); off(e, n); run(e, 1.0); return a; }
 
 int main(int argc, char **argv) {
+    setenv("MPC_EXT_SOCK", "/tmp/rattler_fake_bridge.sock", 1);
     if (argc < 2) { std::printf("usage: host_test plugin.so [bench]\n"); return 2; }
     const char *bank = "/tmp/rattler_test_presets.txt";
     std::remove(bank);
@@ -666,6 +668,48 @@ int main(int argc, char **argv) {
         }
         std::printf("  stress: peak %.3f\n", pk);
         CHECK(pk < 1.0, "stress run above 0 dBFS");
+    }
+
+    {   /* TO CLIP (1.2.0): the eight steps into the selected clip through a fake mpc-clip-bridge */
+        FakeBridge fb;
+        fb.start(std::getenv("MPC_EXT_SOCK"));
+        set(e, "Seq Clock", 3);   /* 1/16 */
+        set(e, "Seq Chance", 100);
+        const int st[8] = {0, 12, 0, 7, -5, 0, 3, 10};
+        for (int k = 0; k < 8; k++) {
+            char nm[16];
+            std::snprintf(nm, sizeof nm, "Step %d", k + 1); set(e, nm, st[k]);
+            std::snprintf(nm, sizeof nm, "Gate %d", k + 1); set(e, nm, k == 4 ? 0 : 1);
+        }
+        on(e, 48); run(e, 0.05); off(e, 48); run(e, 0.05);   /* the key the steps are relative to: C2 */
+        e->setParameter(e, param(e, "Clip Len"), 1.0f / 3);   /* 2 BARS */
+        CHECK(display(e, "Clip Len") == "2 BARS", "clip len '%s'", display(e, "Clip Len").c_str());
+        e->setParameter(e, param(e, "To Clip"), 1.0f);
+        e->setParameter(e, param(e, "To Clip"), 0.0f);
+        std::string cs;
+        for (int i = 0; i < 300; i++) {
+            run(e, 0.003);
+            cs = display(e, "Clip");
+            if (!cs.compare(0, 5, "CLIP:") && cs.find("sending") == std::string::npos && cs.find("bereit") == std::string::npos) break;
+            usleep(10000);
+        }
+        /* 2 bars at 1/16 = 32 steps, step 5 gated off: 28 notes; step k at k*240 ticks, half a step long */
+        bool ok = fb.notes.size() == 28;
+        int idx = 0;
+        for (int k = 0; ok && k < 32; k++) {
+            if (k % 8 == 4) continue;
+            char want[48];
+            std::snprintf(want, sizeof want, "%d %d 100 120 100", 48 + st[k % 8], k * 240);
+            ok = fb.notes[idx++] == want;
+            if (!ok) std::printf("  step %d: '%s', want '%s'\n", k, fb.notes[idx - 1].c_str(), want);
+        }
+        CHECK(ok && fb.count("SET_LEN 2 3 7680") == 1 && cs.find("28 Noten, 2 Takte") != std::string::npos,
+              "TO CLIP: the steps as played (%zu notes, '%s')", fb.notes.size(), cs.c_str());
+        void *cp = nullptr;
+        const long cl = (long)e->dispatcher(e, 23, 0, 0, &cp, 0);
+        const std::string ch = cl > 0 ? std::string((const char *)cp, (size_t)cl) : "";
+        CHECK(ch.find("clip_bars=") != std::string::npos && ch.find("to_clip") == std::string::npos, "chunk: CLIP LEN, no trigger");
+        fb.finish();
     }
 
     CHECK(!bad, "NaN, Inf or denormals in the output");

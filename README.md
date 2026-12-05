@@ -4,6 +4,21 @@
 
 **Status:** Phase 1 (Grundstimme) und Phase 2 (Charakter) laufen auf der Force. Phase 3 (Ausbau) umgesetzt. Dice-Update (Zufall, Mutation, Undo, neue Startseite, Step-Chance, Industrial-Werksklänge) umgesetzt, Test auf der Force steht aus. Grundlage: Handbuch `swarm_manual_online_v2.pdf`.
 
+## TO CLIP (Version 1.2.0)
+
+Neuer Tab **CLIP**: schreibt die acht Steps des Sequencers als Noten in den Clip, der auf der Force gewählt ist (Clip
+Matrix) – z. B. in einen Clip auf Rattlers eigener Spur. Voraussetzung: **mpc-clip-bridge** (lunarscraper-Fork 1.3.1
+mit Force-Profil) ist auf der Force installiert.
+
+1. Auf der Force den Clip wählen (ein leerer Platz bekommt einen neuen Clip).
+2. **CLIP LEN** (1, 2, 4, 8 Takte) einstellen und **TO CLIP** drücken. Das Feld darunter zeigt das Ergebnis.
+
+Geschrieben wird, was der Sequencer bei laufendem Transport ab Takt 1 spielt: Step N auf N × SEQ CLOCK, Tonhöhe =
+die zuletzt gespielte Taste (am Anfang C3) + Pitch des Steps, Gate ein halber Step, Steps mit Gate OFF fehlen, SEQ
+CHANCE wird pro Step ausgewürfelt (also ruhig 4 oder 8 Takte nehmen). Danach **SEQ START auf OFF** stellen: der Clip
+spielt Rattler dann wie eine gehaltene Taste und klingt wie der Sequencer – und lässt sich auf der Force bearbeiten
+und arrangieren. Die Noten des Clips werden ersetzt (ein Undo-Schritt auf der Force, dazu einer für die Länge).
+
 ## Force-Look (Version 1.1.0)
 
 Große Schrift und große Tasten, gut lesbar auf Armlänge, auf einer farbigen Seite mit eigenem Farbschema: Giftgrün - Verlauf, Lichtstrahlen, dunkle Felder hinter den Bedienelementen für Kontrast. LOAD, SAVE, RANDOM, MUTATE, UNDO und DICE SEQ sind große Tasten; Ein/Aus-Schalter sind zwei große Felder OFF | ON (auch die Gates auf STEPS), ATTACK und DECAY auf PERC sind Fader. Gleiche Tabs und Q-Links wie bisher, nur REV PRE VCA und MODE liegen nicht mehr auf den Q-Links (Schalter nur per Touch).

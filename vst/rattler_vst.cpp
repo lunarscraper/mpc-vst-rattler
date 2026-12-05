@@ -22,6 +22,9 @@
 
 #include "params.h"
 #include "popup.h"    /* mpc-vst-plugins wrapper/popup.h, copied into build/ by build.sh */
+#include "clipbridge.h"   /* TO CLIP: mpc-clip-bridge client (own worker thread, no I/O on host threads) */
+#include <memory>
+#include <vector>
 #include "rattler_core.h"
 
 /* ---- VST2 ABI (hand-written; no Steinberg SDK) ---------------------------- */
@@ -82,7 +85,9 @@ enum {
     SEQ_G1, SEQ_G2, SEQ_G3, SEQ_G4, SEQ_G5, SEQ_G6, SEQ_G7, SEQ_G8,
     /* dice update, appended: triggers, the dice settings, the step chance */
     DICE, MUTATE, UNDO, DICE_SEQ, DICE_STYLE, DICE_AMOUNT, LOCK_FILTER, LOCK_ENV, LOCK_SEQ,
-    SEQ_CHANCE, SEQ_DENSITY, NKEYS
+    SEQ_CHANCE, SEQ_DENSITY,
+    /* TO CLIP (1.2.0), appended */
+    TO_CLIP, CLIP_BARS, CLIP_STATUS, NKEYS
 };
 static const char *const KEYS[NKEYS] = {
     "model", "freq", "spread", "character", "voice_vol",
@@ -95,17 +100,19 @@ static const char *const KEYS[NKEYS] = {
     "seq_g1", "seq_g2", "seq_g3", "seq_g4", "seq_g5", "seq_g6", "seq_g7", "seq_g8",
     "dice", "mutate", "undo", "dice_seq", "dice_style", "dice_amount", "lock_filter", "lock_env", "lock_seq",
     "seq_chance", "seq_density",
+    "to_clip", "clip_bars", "clip_status",
 };
 static int IDX[NKEYS];
 static int KEY_OF[NPARAMS];   /* PARAMS[] position -> key enum, -1 = not ours */
-static bool is_trigger(int k) { return k == LOAD || k == SAVE || k == DICE || k == MUTATE || k == UNDO || k == DICE_SEQ; }
+static bool is_trigger(int k) { return k == LOAD || k == SAVE || k == DICE || k == MUTATE || k == UNDO || k == DICE_SEQ || k == TO_CLIP; }
 /* slot and the trigger buttons: never part of a chunk or a preset */
 static bool is_bank_key(int i) { const int k = KEY_OF[i]; return k == SLOT || is_trigger(k); }
 /* the dice settings are a way of working, not a sound: in the project chunk, never in a preset
  * slot (loading a preset keeps the style, the amount and the locks) */
 static bool is_ui_key(int i) {
     const int k = KEY_OF[i];
-    return k == DICE_STYLE || k == DICE_AMOUNT || k == LOCK_FILTER || k == LOCK_ENV || k == LOCK_SEQ || k == SEQ_DENSITY;
+    return k == DICE_STYLE || k == DICE_AMOUNT || k == LOCK_FILTER || k == LOCK_ENV || k == LOCK_SEQ || k == SEQ_DENSITY ||
+           k == CLIP_BARS || k == CLIP_STATUS;
 }
 /* a parameter of the sound: what a preset, UNDO and the dice deal with */
 static bool is_sound(int i) { return KEY_OF[i] >= 0 && !is_bank_key(i) && !is_ui_key(i); }
@@ -136,6 +143,9 @@ struct Plugin {
     double seq_beats = 0.25, tempo = 120, to_next = 0;
     long long seq_abs = -1;
     uint8_t held[32];               /* held keys, oldest first */
+    int last_key = 60;              /* TO CLIP: the key the steps are relative to (the last one played, C3 at first) */
+    std::unique_ptr<ClipBridge> clip;   /* TO CLIP */
+    unsigned clip_rev = 0;
     int nheld = 0;
     std::vector<uint8_t> chunk;
     /* dice (see "dice" below): requests from the skin or CC, run on the audio thread */
@@ -273,6 +283,7 @@ static void ui_defaults(Plugin *w) {
     start(w, DICE_STYLE, 0); start(w, DICE_AMOUNT, 30);
     start(w, LOCK_FILTER, 0); start(w, LOCK_ENV, 0); start(w, LOCK_SEQ, 0);
     start(w, SEQ_DENSITY, 40);
+    start(w, CLIP_BARS, 1);   /* TO CLIP: 2 BARS */
 }
 
 /* ---- state as text: "key=value;" for every sound parameter. Used for the project chunk
@@ -698,11 +709,40 @@ static void fire_step(Plugin *w, long long idx, bool by_key = false) {
     w->gate_off = std::max(1, (int)(0.5 * step_samples(w)));
 }
 
+/* ---- TO CLIP -------------------------------------------------------------------
+ * The eight steps as clip notes over CLIP LEN bars, as the sequencer plays them with the transport
+ * running: step N at N * SEQ CLOCK from bar 1, the last key played plus the step's pitch, the gate
+ * half a step, SEQ CHANCE rolled per step (with the instance's own dice). The clip then plays Rattler
+ * like a held key does - with SEQ START off it sounds as the sequencer did. */
+static const int CLIP_BARS_N[4] = {1, 2, 4, 8};
+static void render_clip(Plugin *w, int bars, std::vector<ClipNote> *out) {
+    static const double BEATS[6] = {1.0, 0.5, 1.0 / 3, 0.25, 1.0 / 6, 0.125};
+    const double sb = BEATS[clampi((int)val(w, SEQ_CLOCK), 0, 5)];
+    const float chance_p = pct(w, SEQ_CHANCE);
+    const long long end_t = (long long)bars * 3840;
+    for (long long k = 0; k * sb < bars * 4.0 - 1e-9; k++) {
+        const int st = (int)(k % 8);
+        if (!sw(w, SEQ_G1 + st)) continue;
+        if (chance_p < 0.999f && urnd(w) >= chance_p) continue;
+        const long long t = std::llround(k * sb * 960.0);
+        const long long len = std::max(1LL, std::min(std::llround(sb * 480.0), end_t - t));
+        out->push_back({clampi(w->last_key + (int)std::lround(val(w, SEQ_P1 + st)), 0, 127), t, 100, len});
+    }
+}
+static void to_clip(Plugin *w) {
+    if (!w->clip) return;
+    const int bars = CLIP_BARS_N[clampi((int)std::lround(val(w, CLIP_BARS)), 0, 3)];
+    std::vector<ClipNote> notes;
+    render_clip(w, bars, &notes);
+    if (!w->clip->send(notes, (long long)bars * 3840)) w->clip->set_status("CLIP: laeuft noch ...");
+}
+
 /* ---- MIDI ------------------------------------------------------------------ */
 static void all_off(Plugin *w) { w->nheld = 0; w->gate_off = 0; w->engine.all_off(); }
 static void midi(Plugin *w, const uint8_t *d) {
     const int st = d[0] & 0xf0, n = d[1] & 0x7f;
     if (st == 0x90 && d[2] > 0) {
+        w->last_key = n;
         if (w->poly) { w->engine.poly_on(n); return; }
         int k = 0;
         for (int i = 0; i < w->nheld; i++) if (w->held[i] != n) w->held[k++] = w->held[i];
@@ -809,6 +849,7 @@ static void processReplacing(AEffect *e, float **in, float **out, int32_t n) {
         any = true;
         w->master(&w->fx, audioMasterAutomate, i, 0, 0, w->cache[i].load());
     }
+    if (w->clip && w->clip->revision() != w->clip_rev) { w->clip_rev = w->clip->revision(); any = true; }   /* CLIP moved on */
     if (any) w->master(&w->fx, audioMasterUpdateDisplay, 0, 0, 0, 0.0f);
 }
 
@@ -844,6 +885,7 @@ static void setParameter(AEffect *e, int32_t i, float n) {
         if (rising) {
             if (key == LOAD) slot_load(w);
             else if (key == SAVE) slot_save(w);
+            else if (key == TO_CLIP) to_clip(w);
             else w->req.fetch_or(key == DICE ? REQ_DICE : key == MUTATE ? REQ_MUTATE : key == UNDO ? REQ_UNDO : REQ_SEQ);   /* runs at the next block */
             w->release[i] = 1;
             w->master(&w->fx, audioMasterUpdateDisplay, 0, 0, 0, 0.0f);
@@ -905,6 +947,7 @@ static void display(Plugin *w, int idx, char *buf, size_t n) {
     const param_t *pp = &PARAMS[idx];
     const int key = KEY_OF[idx];
     if (key == SLOT) { std::snprintf(buf, n, "%s", slot_title(clampi(w->cur.load(), 0, NSLOTS - 1)).c_str()); return; }
+    if (key == CLIP_STATUS) { std::snprintf(buf, n, "%s", w->clip ? w->clip->status().c_str() : "-"); return; }
     if (is_trigger(key)) { buf[0] = 0; return; }
     if (popup_is(idx)) {
         const int u = norm_to_ui(pp, w->open[idx]);
@@ -967,9 +1010,9 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
     case effGetParamLabel: if (idx >= 0 && idx < NPARAMS) copy_str(p, PARAMS[idx].unit, 8); return 1;
     case effGetParamDisplay: {
         if (idx < 0 || idx >= NPARAMS) return 0;
-        char buf[32];
+        char buf[64];
         display(w, idx, buf, sizeof buf);
-        copy_str(p, buf, 24);
+        copy_str(p, buf, KEY_OF[idx] == CLIP_STATUS ? 48 : 24);
         return 1;
     }
     case effSetSampleRate:
@@ -999,6 +1042,7 @@ extern "C" __attribute__((visibility("default"))) AEffect *VSTPluginMain(audioMa
     for (int i = 0; i < NPARAMS; i++) { w->cache[i].store(PARAMS[i].def); w->notify[i].store(0); }
     start_values(w);
     ui_defaults(w);
+    w->clip.reset(new ClipBridge());
     w->rs ^= (uint32_t)std::time(nullptr) * 2654435761u ^ (uint32_t)(uintptr_t)w;   /* each instance rolls differently */
     if (const char *seed = std::getenv("RATTLER_SEED")) w->rs = (uint32_t)std::strtoul(seed, nullptr, 10);   /* offline test */
     if (!w->rs) w->rs = 0x9e3779b9u;
